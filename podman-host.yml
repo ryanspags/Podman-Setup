@@ -1,0 +1,89 @@
+---
+- name: Configure Rocky Linux as Podman host with podman-compose
+  hosts: podman_hosts
+  become: true
+
+  vars:
+    podman_packages:
+      - podman
+      - podman-docker
+      - buildah
+      - skopeo
+      - fuse-overlayfs
+      - slirp4netns
+      - podman-compose
+
+    enable_podman_socket: true
+    registries:
+      - docker.io
+      - quay.io
+      - registry.fedoraproject.org
+
+  tasks:
+    - name: Update system
+      dnf:
+        name: "*"
+        state: latest
+
+    - name: Install EPEL repository
+      dnf:
+        name: epel-release
+        state: present
+
+    - name: Enable EPEL repo
+      ini_file:
+        path: /etc/yum.repos.d/epel.repo
+        section: epel
+        option: enabled
+        value: "1"
+
+    - name: Install Podman and related packages
+      dnf:
+        name: "{{ podman_packages }}"
+        state: present
+
+    - name: Configure container registries
+      copy:
+        dest: /etc/containers/registries.conf
+        content: |
+          unqualified-search-registries = [{{ registries | map('quote') | join(', ') }}]
+
+    - name: Enable Podman socket (Docker API compatibility)
+      systemd:
+        name: podman.socket
+        enabled: true
+        state: started
+      when: enable_podman_socket
+
+    - name: Enable lingering for rootless containers
+      command: loginctl enable-linger {{ ansible_user }}
+      changed_when: false
+
+    - name: Configure unprivileged ports
+      sysctl:
+        name: net.ipv4.ip_unprivileged_port_start
+        value: 80
+        state: present
+        reload: yes
+
+    - name: Ensure subuid mapping exists
+      lineinfile:
+        path: /etc/subuid
+        line: "{{ ansible_user }}:100000:65536"
+        create: true
+
+    - name: Ensure subgid mapping exists
+      lineinfile:
+        path: /etc/subgid
+        line: "{{ ansible_user }}:100000:65536"
+        create: true
+
+    - name: Enable firewalld
+      systemd:
+        name: firewalld
+        enabled: true
+        state: started
+
+    - name: Test podman-compose
+      become: false
+      command: podman-compose version
